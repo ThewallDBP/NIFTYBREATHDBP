@@ -1,7 +1,7 @@
-import yfinance as yf
-import pandas as pd
-import numpy as np
-
+streamlit
+yfinance>=0.2.40
+pandas>=2.0.0
+numpy>=1.24.0
 # Current Nifty 50 tickers (Yahoo Finance format)
 NIFTY_50_TICKERS = [
     "ADANIENT.NS", "ADANIPORTS.NS", "APOLLOHOSP.NS", "ASIANPAINT.NS", "AXISBANK.NS",
