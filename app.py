@@ -103,3 +103,54 @@ else:
 
     csv = screener_df.to_csv(index=False).encode("utf-8")
     st.download_button("Download CSV", data=csv, file_name="nifty50_screener.csv", mime="text/csv")
+import yfinance as yf
+import pandas as pd
+
+# Top 10 Nifty 50 constituents & approximate NSE weights (as decimals)
+weights = {
+    "HDFCBANK.NS": 0.1109,
+    "ICICIBANK.NS": 0.0999,
+    "RELIANCE.NS": 0.0765,
+    "BHARTIARTL.NS": 0.0540,
+    "LT.NS": 0.0407,
+    "SBIN.NS": 0.0398,
+    "INFY.NS": 0.0346,
+    "AXISBANK.NS": 0.0331,
+    "KOTAKBANK.NS": 0.0312,
+    "M&M.NS": 0.0259,
+}
+
+# Fetch Nifty 50 previous close and current level
+nifty = yf.Ticker("^NSEI").history(period="2d")
+nifty_prev_close = nifty["Close"].iloc[-2]
+nifty_live = nifty["Close"].iloc[-1]
+nifty_total_change = nifty_live - nifty_prev_close
+
+# Fetch top 10 stock prices
+tickers = list(weights.keys())
+data = yf.download(tickers, period="2d", progress=False)["Close"]
+
+rows = []
+for ticker, weight in weights.items():
+    prev_close = data[ticker].iloc[-2]
+    curr_price = data[ticker].iloc[-1]
+    pct_change = (curr_price - prev_close) / prev_close
+    pts_contribution = weight * pct_change * nifty_prev_close
+
+    rows.append({
+        "Stock": ticker.replace(".NS", ""),
+        "Weight (%)": round(weight * 100, 2),
+        "Chg (%)": round(pct_change * 100, 2),
+        "Nifty Pts": round(pts_contribution, 2)
+    })
+
+df = pd.DataFrame(rows).sort_values(by="Nifty Pts", ascending=False)
+top10_pts = df["Nifty Pts"].sum()
+rest40_pts = nifty_total_change - top10_pts
+
+print(df.to_string(index=False))
+print("-" * 42)
+print(f"Nifty Total Change   : {nifty_total_change:+.2f} pts")
+print(f"Top 10 Contribution  : {top10_pts:+.2f} pts")
+print(f"Remaining 40 Stocks  : {rest40_pts:+.2f} pts")
+
