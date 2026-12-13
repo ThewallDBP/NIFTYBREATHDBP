@@ -1,7 +1,5 @@
 import datetime
 import math
-import matplotlib.dates as mdates
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -239,122 +237,86 @@ def find_seasonal_events(
     return events
 
 
-def build_lunar_cycle_figure(start_date: datetime.datetime, num_54_day_cycles: int):
-    """Build Matplotlib figure for Moon cycles, Equinoxes/Solstices, and 54-day multiples."""
-    total_days = num_54_day_cycles * 54
-    end_date = start_date + datetime.timedelta(days=total_days)
+def get_upcoming_cycle_dates(
+    anchor_date: datetime.date, reference_date: datetime.date
+) -> pd.DataFrame:
+    """Calculate the next upcoming dates for 54-day cycle, Full Moon, No Moon, and Equinox/Solstice."""
+    ref_dt = datetime.datetime.combine(reference_date, datetime.time.min)
 
-    dates = [start_date + datetime.timedelta(days=i) for i in range(total_days + 1)]
-    illumination = np.array([moon_illumination(d) for d in dates])
+    # 1. Next 54-Day Multiple from Anchor Date (01.02.1986)
+    days_elapsed = (reference_date - anchor_date).days
+    if days_elapsed < 0:
+        next_54_multiple = 0
+        next_54_date = anchor_date
+    else:
+        next_54_multiple = (days_elapsed // 54) + 1
+        next_54_date = anchor_date + datetime.timedelta(days=next_54_multiple * 54)
 
-    full_moons = [
-        dates[i]
-        for i in range(1, len(illumination) - 1)
-        if illumination[i] > illumination[i - 1]
-        and illumination[i] >= illumination[i + 1]
-        and illumination[i] > 0.95
+    # 2. Scan forward up to 400 days for next Full Moon & No Moon
+    scan_days = 400
+    dates = [ref_dt + datetime.timedelta(days=i) for i in range(scan_days + 1)]
+    illum = np.array([moon_illumination(d) for d in dates])
+
+    next_full_moon = None
+    next_no_moon = None
+
+    for i in range(1, len(illum) - 1):
+        if (
+            next_full_moon is None
+            and illum[i] > illum[i - 1]
+            and illum[i] >= illum[i + 1]
+            and illum[i] > 0.95
+        ):
+            next_full_moon = dates[i].date()
+        if (
+            next_no_moon is None
+            and illum[i] < illum[i - 1]
+            and illum[i] <= illum[i + 1]
+            and illum[i] < 0.05
+        ):
+            next_no_moon = dates[i].date()
+        if next_full_moon and next_no_moon:
+            break
+
+    # 3. Next Equinox and Next Solstice
+    seasonal_events = find_seasonal_events(ref_dt, ref_dt + datetime.timedelta(days=400))
+    next_equinox = next(
+        ((dt.date(), lbl) for dt, lbl in seasonal_events if "Equinox" in lbl),
+        (None, "Equinox"),
+    )
+    next_solstice = next(
+        ((dt.date(), lbl) for dt, lbl in seasonal_events if "Longest" in lbl),
+        (None, "Solstice"),
+    )
+
+    rows = [
+        {
+            "Cycle / Event": f"54-Day Cycle (Multiple #{next_54_multiple} / {next_54_multiple * 54:,}d)",
+            "Next Date": next_54_date.strftime("%d.%m.%Y"),
+            "Days Remaining": (next_54_date - reference_date).days,
+        },
+        {
+            "Cycle / Event": "Full Moon",
+            "Next Date": next_full_moon.strftime("%d.%m.%Y") if next_full_moon else "N/A",
+            "Days Remaining": (next_full_moon - reference_date).days if next_full_moon else None,
+        },
+        {
+            "Cycle / Event": "No Moon (New Moon)",
+            "Next Date": next_no_moon.strftime("%d.%m.%Y") if next_no_moon else "N/A",
+            "Days Remaining": (next_no_moon - reference_date).days if next_no_moon else None,
+        },
+        {
+            "Cycle / Event": f"Equinox ({next_equinox[1]})",
+            "Next Date": next_equinox[0].strftime("%d.%m.%Y") if next_equinox[0] else "N/A",
+            "Days Remaining": (next_equinox[0] - reference_date).days if next_equinox[0] else None,
+        },
+        {
+            "Cycle / Event": f"Solstice ({next_solstice[1]})",
+            "Next Date": next_solstice[0].strftime("%d.%m.%Y") if next_solstice[0] else "N/A",
+            "Days Remaining": (next_solstice[0] - reference_date).days if next_solstice[0] else None,
+        },
     ]
-    new_moons = [
-        dates[i]
-        for i in range(1, len(illumination) - 1)
-        if illumination[i] < illumination[i - 1]
-        and illumination[i] <= illumination[i + 1]
-        and illumination[i] < 0.05
-    ]
-
-    events = find_seasonal_events(start_date, end_date)
-    intervals_54 = [
-        start_date + datetime.timedelta(days=54 * i)
-        for i in range(num_54_day_cycles + 1)
-    ]
-
-    fig, ax = plt.subplots(figsize=(16, 6))
-
-    ax.plot(
-        dates,
-        illumination,
-        color="#2b5c8f",
-        linewidth=2,
-        label="Moon Illumination (1 = Full, 0 = New)",
-    )
-    ax.fill_between(dates, illumination, color="#2b5c8f", alpha=0.12)
-
-    ax.scatter(
-        full_moons,
-        [1.0] * len(full_moons),
-        color="#f5b041",
-        edgecolors="black",
-        zorder=5,
-        s=50,
-        label="Full Moon",
-    )
-    ax.scatter(
-        new_moons,
-        [0.0] * len(new_moons),
-        color="#1c2833",
-        zorder=5,
-        s=50,
-        label="No Moon (New Moon)",
-    )
-
-    for idx, dt in enumerate(intervals_54):
-        ax.axvline(dt, color="purple", linestyle="--", alpha=0.6, linewidth=1.2)
-        ax.text(
-            dt,
-            1.04,
-            f"+{idx * 54}d",
-            rotation=90,
-            verticalalignment="bottom",
-            horizontalalignment="center",
-            fontsize=8,
-            color="purple",
-        )
-
-    event_colors = {
-        "Vernal Equinox": "#27ae60",
-        "Autumnal Equinox": "#d35400",
-        "Longest Day (Summer Solstice)": "#e74c3c",
-        "Longest Night (Winter Solstice)": "#2980b9",
-    }
-
-    plotted_labels = set()
-    for dt, label in events:
-        lbl = label if label not in plotted_labels else None
-        plotted_labels.add(label)
-        ax.axvline(
-            dt, color=event_colors[label], linestyle="-", linewidth=1.8, alpha=0.85, label=lbl
-        )
-        ax.text(
-            dt,
-            -0.06,
-            label.split(" (")[0],
-            rotation=90,
-            verticalalignment="top",
-            horizontalalignment="center",
-            fontsize=8,
-            color=event_colors[label],
-            fontweight="bold",
-        )
-
-    ax.set_ylim(-0.22, 1.18)
-    ax.set_xlim(start_date, end_date)
-    ax.set_ylabel("Lunar Illumination Fraction")
-    ax.set_title(
-        f"Lunar Cycle, Equinoxes/Solstices & 54-Day Intervals (from {start_date.strftime('%d.%m.%Y')})",
-        pad=25,
-        fontsize=13,
-        fontweight="bold",
-    )
-
-    ax.set_xticks(intervals_54)
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m.%Y"))
-    plt.xticks(rotation=45, ha="right", fontsize=9)
-    ax.plot([], [], color="purple", linestyle="--", label="54-Day Multiple (Half of 108)")
-
-    ax.legend(loc="upper right", bbox_to_anchor=(1.0, 1.0), ncol=2, fontsize=8.5, framealpha=0.9)
-    ax.grid(axis="y", linestyle=":", alpha=0.5)
-    plt.tight_layout()
-    return fig
+    return pd.DataFrame(rows)
 
 
 # ==============================================================================
@@ -434,26 +396,22 @@ else:
 
 st.divider()
 
-# --- SECTION 4: LUNAR CYCLE, EQUINOX/SOLSTICE & 54-DAY INTERVALS ---
-st.subheader("Lunar Cycle, Equinox/Solstice & 54-Day Time Cycles")
+# --- SECTION 4: UPCOMING TIME & ASTRONOMICAL CYCLE DATES ---
+st.subheader("Next Time & Astronomical Cycle Dates")
 
-ctrl_col1, ctrl_col2 = st.columns([1, 2])
-with ctrl_col1:
+col_a, col_b = st.columns(2)
+with col_a:
     anchor_date = st.date_input(
-        "Anchor Date (DD.MM.YYYY)",
+        "54-Day Anchor Date",
         value=datetime.date(1986, 2, 1),
         min_value=datetime.date(1900, 1, 1),
         max_value=datetime.date(2100, 12, 31),
     )
-with ctrl_col2:
-    cycles_count = st.slider(
-        "Number of 54-Day Cycles (Half of 108)",
-        min_value=4,
-        max_value=30,
-        value=14,
+with col_b:
+    reference_date = st.date_input(
+        "Calculate Next Dates From",
+        value=datetime.date.today(),
     )
 
-anchor_dt = datetime.datetime.combine(anchor_date, datetime.time.min)
-lunar_fig = build_lunar_cycle_figure(anchor_dt, cycles_count)
-st.pyplot(lunar_fig)
-plt.close(lunar_fig)
+upcoming_df = get_upcoming_cycle_dates(anchor_date, reference_date)
+st.dataframe(upcoming_df, use_container_width=True, hide_index=True)
