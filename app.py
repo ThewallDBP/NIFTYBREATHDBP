@@ -1,7 +1,11 @@
+import datetime
+import math
+import matplotlib.dates as mdates
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 import streamlit as st
 import yfinance as yf
-import pandas as pd
-import numpy as np
 
 st.set_page_config(page_title="Nifty 50 Technical & RS22 Screener", layout="wide")
 
@@ -34,6 +38,10 @@ TOP_10_WEIGHTS = {
 
 BENCHMARK = "^NSEI"
 
+
+# ==============================================================================
+# TECHNICAL & SCREENER FUNCTIONS
+# ==============================================================================
 def calculate_rsi(series: pd.Series, period: int = 14) -> pd.Series:
     delta = series.diff()
     gain = delta.clip(lower=0)
@@ -42,6 +50,7 @@ def calculate_rsi(series: pd.Series, period: int = 14) -> pd.Series:
     avg_loss = loss.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
+
 
 @st.cache_data(ttl=900)
 def scan_nifty50():
@@ -132,7 +141,225 @@ def scan_nifty50():
 
     return df_results, df_top10, nifty_summary
 
-# --- STREAMLIT UI ---
+
+# ==============================================================================
+# ASTRONOMICAL & 54-DAY CYCLE FUNCTIONS (ZERO-DEPENDENCY)
+# ==============================================================================
+def julian_day(dt: datetime.datetime) -> float:
+    """Convert UTC datetime to Julian Day."""
+    a = (14 - dt.month) // 12
+    y = dt.year + 4800 - a
+    m = dt.month + 12 * a - 3
+    jdn = (
+        dt.day
+        + (153 * m + 2) // 5
+        + 365 * y
+        + y // 4
+        - y // 100
+        + y // 400
+        - 32045
+    )
+    day_fraction = (dt.hour - 12) / 24.0 + dt.minute / 1440.0 + dt.second / 86400.0
+    return jdn + day_fraction
+
+
+def moon_illumination(dt: datetime.datetime) -> float:
+    """Return lunar illuminated fraction (0.0 = New Moon, 1.0 = Full Moon)."""
+    jd = julian_day(dt)
+    T = (jd - 2451545.0) / 36525.0
+
+    D = (
+        297.8501921
+        + 445267.1114034 * T
+        - 0.0018819 * T**2
+        + T**3 / 545868.0
+        - T**4 / 113065000.0
+    )
+    M = 357.5291092 + 35999.0502909 * T - 0.0001536 * T**2 + T**3 / 24490000.0
+    M_prime = (
+        134.9633964
+        + 477198.8675055 * T
+        + 0.0087414 * T**2
+        + T**3 / 69699.0
+        - T**4 / 14712000.0
+    )
+
+    D_rad, M_rad, Mp_rad = map(math.radians, (D, M, M_prime))
+
+    i = (
+        180.0
+        - (D % 360.0)
+        - 6.289 * math.sin(Mp_rad)
+        + 2.100 * math.sin(M_rad)
+        - 1.274 * math.sin(2 * D_rad - Mp_rad)
+        - 0.658 * math.sin(2 * D_rad)
+        - 0.214 * math.sin(2 * Mp_rad)
+        - 0.110 * math.sin(D_rad)
+    )
+    return (1.0 + math.cos(math.radians(i))) / 2.0
+
+
+def solar_ecliptic_longitude(dt: datetime.datetime) -> float:
+    """Return apparent solar ecliptic longitude in degrees [0, 360)."""
+    jd = julian_day(dt)
+    n = jd - 2451545.0
+    L = (280.460 + 0.9856474 * n) % 360.0
+    g = math.radians((357.528 + 0.9856003 * n) % 360.0)
+    lam = L + 1.915 * math.sin(g) + 0.020 * math.sin(2 * g)
+    return lam % 360.0
+
+
+def find_seasonal_events(
+    start_dt: datetime.datetime, end_dt: datetime.datetime
+) -> list[tuple[datetime.datetime, str]]:
+    """Detect Equinoxes and Solstices by tracking solar ecliptic longitude crossings."""
+    targets = [
+        (0.0, "Vernal Equinox"),
+        (90.0, "Longest Day (Summer Solstice)"),
+        (180.0, "Autumnal Equinox"),
+        (270.0, "Longest Night (Winter Solstice)"),
+    ]
+    events = []
+    step = datetime.timedelta(hours=6)
+    curr = start_dt
+    prev_lon = solar_ecliptic_longitude(curr)
+
+    while curr <= end_dt:
+        nxt = curr + step
+        curr_lon = solar_ecliptic_longitude(nxt)
+        for deg, label in targets:
+            if deg == 0.0:
+                crossed = prev_lon > 350.0 and curr_lon < 10.0
+            else:
+                crossed = prev_lon <= deg < curr_lon
+            if crossed:
+                events.append((nxt, label))
+        prev_lon = curr_lon
+        curr = nxt
+    return events
+
+
+def build_lunar_cycle_figure(start_date: datetime.datetime, num_54_day_cycles: int):
+    """Build Matplotlib figure for Moon cycles, Equinoxes/Solstices, and 54-day multiples."""
+    total_days = num_54_day_cycles * 54
+    end_date = start_date + datetime.timedelta(days=total_days)
+
+    dates = [start_date + datetime.timedelta(days=i) for i in range(total_days + 1)]
+    illumination = np.array([moon_illumination(d) for d in dates])
+
+    full_moons = [
+        dates[i]
+        for i in range(1, len(illumination) - 1)
+        if illumination[i] > illumination[i - 1]
+        and illumination[i] >= illumination[i + 1]
+        and illumination[i] > 0.95
+    ]
+    new_moons = [
+        dates[i]
+        for i in range(1, len(illumination) - 1)
+        if illumination[i] < illumination[i - 1]
+        and illumination[i] <= illumination[i + 1]
+        and illumination[i] < 0.05
+    ]
+
+    events = find_seasonal_events(start_date, end_date)
+    intervals_54 = [
+        start_date + datetime.timedelta(days=54 * i)
+        for i in range(num_54_day_cycles + 1)
+    ]
+
+    fig, ax = plt.subplots(figsize=(16, 6))
+
+    ax.plot(
+        dates,
+        illumination,
+        color="#2b5c8f",
+        linewidth=2,
+        label="Moon Illumination (1 = Full, 0 = New)",
+    )
+    ax.fill_between(dates, illumination, color="#2b5c8f", alpha=0.12)
+
+    ax.scatter(
+        full_moons,
+        [1.0] * len(full_moons),
+        color="#f5b041",
+        edgecolors="black",
+        zorder=5,
+        s=50,
+        label="Full Moon",
+    )
+    ax.scatter(
+        new_moons,
+        [0.0] * len(new_moons),
+        color="#1c2833",
+        zorder=5,
+        s=50,
+        label="No Moon (New Moon)",
+    )
+
+    for idx, dt in enumerate(intervals_54):
+        ax.axvline(dt, color="purple", linestyle="--", alpha=0.6, linewidth=1.2)
+        ax.text(
+            dt,
+            1.04,
+            f"+{idx * 54}d",
+            rotation=90,
+            verticalalignment="bottom",
+            horizontalalignment="center",
+            fontsize=8,
+            color="purple",
+        )
+
+    event_colors = {
+        "Vernal Equinox": "#27ae60",
+        "Autumnal Equinox": "#d35400",
+        "Longest Day (Summer Solstice)": "#e74c3c",
+        "Longest Night (Winter Solstice)": "#2980b9",
+    }
+
+    plotted_labels = set()
+    for dt, label in events:
+        lbl = label if label not in plotted_labels else None
+        plotted_labels.add(label)
+        ax.axvline(
+            dt, color=event_colors[label], linestyle="-", linewidth=1.8, alpha=0.85, label=lbl
+        )
+        ax.text(
+            dt,
+            -0.06,
+            label.split(" (")[0],
+            rotation=90,
+            verticalalignment="top",
+            horizontalalignment="center",
+            fontsize=8,
+            color=event_colors[label],
+            fontweight="bold",
+        )
+
+    ax.set_ylim(-0.22, 1.18)
+    ax.set_xlim(start_date, end_date)
+    ax.set_ylabel("Lunar Illumination Fraction")
+    ax.set_title(
+        f"Lunar Cycle, Equinoxes/Solstices & 54-Day Intervals (from {start_date.strftime('%d.%m.%Y')})",
+        pad=25,
+        fontsize=13,
+        fontweight="bold",
+    )
+
+    ax.set_xticks(intervals_54)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m.%Y"))
+    plt.xticks(rotation=45, ha="right", fontsize=9)
+    ax.plot([], [], color="purple", linestyle="--", label="54-Day Multiple (Half of 108)")
+
+    ax.legend(loc="upper right", bbox_to_anchor=(1.0, 1.0), ncol=2, fontsize=8.5, framealpha=0.9)
+    ax.grid(axis="y", linestyle=":", alpha=0.5)
+    plt.tight_layout()
+    return fig
+
+
+# ==============================================================================
+# STREAMLIT UI
+# ==============================================================================
 st.title("Nifty 50 Technical, RS22 & Heavyweight Screener")
 
 if st.button("Refresh Live Data"):
@@ -179,7 +406,6 @@ else:
         delta_color="off"
     )
 
-    # Share of move calculation
     if abs(nifty_summary["total_pts"]) >= 10:
         top10_share = (top10_pts / nifty_summary["total_pts"]) * 100
         m_col4.metric(
@@ -205,3 +431,29 @@ else:
 
     csv = screener_df.to_csv(index=False).encode("utf-8")
     st.download_button("Download Screener CSV", data=csv, file_name="nifty50_screener.csv", mime="text/csv")
+
+st.divider()
+
+# --- SECTION 4: LUNAR CYCLE, EQUINOX/SOLSTICE & 54-DAY INTERVALS ---
+st.subheader("Lunar Cycle, Equinox/Solstice & 54-Day Time Cycles")
+
+ctrl_col1, ctrl_col2 = st.columns([1, 2])
+with ctrl_col1:
+    anchor_date = st.date_input(
+        "Anchor Date (DD.MM.YYYY)",
+        value=datetime.date(1986, 2, 1),
+        min_value=datetime.date(1900, 1, 1),
+        max_value=datetime.date(2100, 12, 31),
+    )
+with ctrl_col2:
+    cycles_count = st.slider(
+        "Number of 54-Day Cycles (Half of 108)",
+        min_value=4,
+        max_value=30,
+        value=14,
+    )
+
+anchor_dt = datetime.datetime.combine(anchor_date, datetime.time.min)
+lunar_fig = build_lunar_cycle_figure(anchor_dt, cycles_count)
+st.pyplot(lunar_fig)
+plt.close(lunar_fig)
